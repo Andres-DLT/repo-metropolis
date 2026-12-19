@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Repo Metropolis — Ciudad 3D interactiva de cualquier repositorio de GitHub</title>
+  <meta name="description" content="Convierte cualquier repositorio público de GitHub en una ciudad 3D explorable en Three.js: carpetas como distritos, archivos como rascacielos por LOC y actividad, puentes de imports y línea del tiempo de commits.">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="masthead">
+      <div class="masthead-brand">
+        <img src="assets/favicon.svg" alt="" width="38" height="38" class="brand-mark">
+        <div>
+          <h1 data-i18n="appTitle">Repo Metropolis</h1>
+          <p class="masthead-subtitle" data-i18n="appSubtitle">
+            Convierte cualquier repositorio público de GitHub en una ciudad 3D explorable: carpetas como distritos, archivos como rascacielos y commits en línea del tiempo.
+          </p>
+        </div>
+      </div>
+
+      <div class="masthead-controls">
+        <label class="field-compact">
+          <span data-i18n="showcaseLabel">Ciudades listas</span>
+          <select id="showcase-select" aria-label="Ciudades de ejemplo integradas"></select>
+        </label>
+        <div class="btn-group">
+          <button type="button" id="btn-lang" class="btn btn-ghost mono">ES / en</button>
+          <button type="button" id="btn-theme" class="btn btn-ghost" data-i18n="themeDark">Noche</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Cargador en vivo de cualquier repo de GitHub -->
+    <form id="repo-form" class="repo-loader" autocomplete="off">
+      <label class="field-grow">
+        <span class="field-caption" data-i18n="repoInputLabel">Repositorio público de GitHub (owner/repo o URL)</span>
+        <input type="text" id="repo-input" class="mono" placeholder="p. ej. facebook/react o Andres-DLT/micro-gpt-cristal" required>
+      </label>
+      <label class="field-token">
+        <span class="field-caption">Token GitHub (opcional, 5000 req/h)</span>
+        <input type="password" id="token-input" class="mono" placeholder="ghp_… (solo en memoria local)">
+      </label>
+      <button type="submit" id="btn-load-repo" class="btn btn-accent" data-i18n="btnLoadRepo">Construir ciudad</button>
+    </form>
+
+    <!-- Telemetría urbana -->
+    <section class="telemetry-strip" aria-label="Métricas de la ciudad">
+      <div class="metric">
+        <span class="metric-label" data-i18n="mDistricts">Distritos</span>
+        <strong id="metric-districts" class="metric-value mono">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label" data-i18n="mBuildings">Edificios</span>
+        <strong id="metric-buildings" class="metric-value mono">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label" data-i18n="mLoc">Líneas (est.)</span>
+        <strong id="metric-loc" class="metric-value mono">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label" data-i18n="mBridges">Puentes import</span>
+        <strong id="metric-bridges" class="metric-value mono">—</strong>
+      </div>
+      <div class="metric metric-status">
+        <span class="metric-label" data-i18n="mStatus">Estado</span>
+        <strong id="metric-status" class="metric-value">Cargando…</strong>
+      </div>
+    </section>
+
+    <!-- Escenario 3D + Inspector lateral -->
+    <main class="workspace-grid">
+      <section class="stage-column">
+        <div class="viewport-toolbar">
+          <label class="inline-field">
+            <span data-i18n="colorModeLabel">Color por</span>
+            <select id="color-mode-select">
+              <option value="lang" data-i18n="modeLang">Lenguaje</option>
+              <option value="churn" data-i18n="modeChurn">Actividad (Churn)</option>
+              <option value="degree" data-i18n="modeDegree">Dependencias</option>
+            </select>
+          </label>
+
+          <div class="btn-group">
+            <button type="button" id="btn-cam-iso" class="btn btn-secondary" data-i18n="camIso">Isométrica</button>
+            <button type="button" id="btn-cam-top" class="btn btn-secondary" data-i18n="camTop">Cenital</button>
+            <button type="button" id="btn-cam-street" class="btn btn-secondary" data-i18n="camStreet">A ras de calle</button>
+            <button type="button" id="btn-cam-orbit" class="btn btn-ghost" data-i18n="camOrbit">Auto-órbita</button>
+          </div>
+
+          <div class="toggle-group">
+            <label class="chk-pill"><input type="checkbox" id="chk-bridges" checked> <span data-i18n="toggleBridges">Puentes</span></label>
+            <label class="chk-pill"><input type="checkbox" id="chk-labels" checked> <span data-i18n="toggleLabels">Distritos</span></label>
+          </div>
+
+          <input type="search" id="search-input" class="search-box mono" placeholder="Filtrar edificio por ruta…">
+        </div>
+
+        <div class="viewport-wrap">
+          <div id="city-viewport" class="city-viewport" aria-label="Escena 3D de la ciudad del repositorio"></div>
+          <div id="city-tooltip" class="city-tooltip hidden"></div>
+        </div>
+
+        <!-- Línea del tiempo de commits -->
+        <section class="timeline-card" aria-label="Línea del tiempo de commits">
+          <div class="timeline-head">
+            <span class="field-caption" data-i18n="timelineTitle">Línea del tiempo de commits</span>
+            <span id="commit-sha" class="mono readout-tag">—</span>
+          </div>
+          <div class="timeline-controls">
+            <div class="btn-group">
+              <button type="button" id="btn-time-prev" class="btn btn-secondary" aria-label="Commit anterior">◀</button>
+              <button type="button" id="btn-time-play" class="btn btn-primary" data-i18n="btnPlay">Reproducir</button>
+              <button type="button" id="btn-time-next" class="btn btn-secondary" aria-label="Commit siguiente">▶</button>
+            </div>
+            <input type="range" id="timeline-slider" min="0" max="0" value="0" aria-label="Selector temporal de commits">
+          </div>
+          <div class="commit-details">
+            <span id="commit-meta" class="mono muted-note">—</span>
+            <p id="commit-msg" class="commit-msg">—</p>
+          </div>
+        </section>
+      </section>
+
+      <aside class="sidebar-column">
+        <article class="panel-card">
+          <h2 data-i18n="inspectorTitle">Inspector urbano</h2>
+          <div id="inspector-body" class="inspector-body"></div>
+        </article>
+
+        <article class="panel-card">
+          <h2 data-i18n="langBreakdown">Composición por lenguaje</h2>
+          <div id="lang-breakdown-bar" class="lang-bar"></div>
+          <div id="lang-breakdown-legend" class="lang-legend"></div>
+        </article>
+
+        <article class="panel-card">
+          <h2 data-i18n="districtsList">Distritos principales</h2>
+          <div id="districts-list" class="districts-list"></div>
+        </article>
+      </aside>
+    </main>
+
+    <footer class="site-footer">
+      <span data-i18n="footerNote">Repo Metropolis — Three.js + Squarified Treemap + GitHub REST API</span>
+      <a href="https://github.com/Andres-DLT/repo-metropolis" target="_blank" rel="noopener noreferrer" data-i18n="footerRepo">Código fuente en GitHub</a>
+    </footer>
+  </div>
+
+  <script src="vendor/three.min.js"></script>
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>

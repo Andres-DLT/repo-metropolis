@@ -1,0 +1,22 @@
+{
+  "name": "repo-metropolis",
+  "version": "1.0.0",
+  "description": "Convierte cualquier repositorio público de GitHub en una ciudad 3D explorable en Three.js: carpetas como distritos, archivos como rascacielos por LOC/churn/lenguaje, puentes de dependencias y línea del tiempo de commits.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build-showcase": "node scripts/build_showcase.mjs",
+    "serve": "python3 -m http.server 8766"
+  },
+  "keywords": [
+    "threejs",
+    "code-city",
+    "github-api",
+    "visualization",
+    "treemap",
+    "3d",
+    "javascript"
+  ],
+  "author": "Andres De La Torre F.",
+  "license": "MIT"
+}

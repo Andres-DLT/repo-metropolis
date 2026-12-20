@@ -18,6 +18,10 @@ class RepoMetropolisApp {
   constructor() {
     this.i18n = createTranslator('es');
     this.theme = 'light';
+    this.viewMode = 'guided';
+    this.activeLesson = 0;
+    this.lessonsDone = new Set();
+    this.lessonsVisible = true;
     this.showcase = null;
     this.snapshot = null;
     this.plan = null;
@@ -34,12 +38,27 @@ class RepoMetropolisApp {
     });
 
     this._bindEvents();
+    this.setLanguage('es');
+    this.setView('guided');
+    this._selectLesson(0);
     this._bootstrap();
   }
 
   _cacheDom() {
     const id = (x) => document.getElementById(x);
     this.el = {
+      btnViewGuided: id('btn-view-guided'),
+      btnViewLab: id('btn-view-lab'),
+      btnOpenLab: id('btn-open-lab'),
+
+      lessonStrip: id('lesson-strip'),
+      lessonBody: id('lesson-body'),
+      btnToggleLessons: id('btn-toggle-lessons'),
+      lessonTitle: id('lesson-title'),
+      lessonDesc: id('lesson-desc'),
+      btnLessonTry: id('btn-lesson-try'),
+      btnLessonNext: id('btn-lesson-next'),
+
       repoForm: id('repo-form'),
       repoInput: id('repo-input'),
       tokenInput: id('token-input'),
@@ -64,6 +83,7 @@ class RepoMetropolisApp {
       searchInput: id('search-input'),
 
       viewportHost: id('city-viewport'),
+      cityLegend: id('city-visual-legend'),
       tooltip: id('city-tooltip'),
 
       btnTimePrev: id('btn-time-prev'),
@@ -81,7 +101,88 @@ class RepoMetropolisApp {
     };
   }
 
+  setView(mode) {
+    this.viewMode = mode === 'lab' ? 'lab' : 'guided';
+    document.body.setAttribute('data-view', this.viewMode);
+    this.el.btnViewGuided.classList.toggle('is-active', this.viewMode === 'guided');
+    this.el.btnViewLab.classList.toggle('is-active', this.viewMode === 'lab');
+    this.viewport.resize();
+  }
+
+  _selectLesson(idx) {
+    this.activeLesson = Math.max(0, Math.min(3, idx));
+    const n = this.activeLesson + 1;
+    this.el.lessonTitle.textContent = this.i18n.t(`l${n}Title`);
+    this.el.lessonDesc.textContent = this.i18n.t(`l${n}Body`);
+    this.el.btnLessonTry.textContent = this.i18n.t(`l${n}Action`);
+    document.querySelectorAll('.lesson-tab').forEach((tab) => {
+      const ti = Number(tab.dataset.lesson);
+      tab.classList.toggle('is-active', ti === this.activeLesson);
+      tab.classList.toggle('is-done', this.lessonsDone.has(ti));
+    });
+  }
+
+  _runLesson(idx) {
+    if (!this.plan?.buildings?.length) return;
+    this.lessonsDone.add(idx);
+
+    if (idx === 0) {
+      this.el.colorModeSelect.value = 'lang';
+      this.viewport.setColorMode('lang');
+      const tallest = [...this.plan.buildings].sort((a, b) => b.loc - a.loc)[0];
+      if (tallest) this.viewport.selectBuilding(tallest.path, true);
+      this._renderVisualLegend();
+    } else if (idx === 1) {
+      this.el.colorModeSelect.value = 'churn';
+      this.viewport.setColorMode('churn');
+      const hottest = [...this.plan.buildings].sort((a, b) => b.churn - a.churn)[0];
+      if (hottest) this.viewport.selectBuilding(hottest.path, true);
+      this._renderVisualLegend();
+    } else if (idx === 2) {
+      this.el.colorModeSelect.value = 'degree';
+      this.viewport.setColorMode('degree');
+      this.el.chkBridges.checked = true;
+      this.viewport.setShowBridges(true);
+      const hub = [...this.plan.buildings].sort((a, b) => b.degree - a.degree)[0];
+      if (hub) this.viewport.selectBuilding(hub.path, true);
+      this._renderVisualLegend();
+    } else if (idx === 3) {
+      this.viewport.setCameraPreset('iso');
+      this.setCommitIndex(0);
+      this.playTimeline();
+    }
+    this._selectLesson(idx);
+  }
+
   _bindEvents() {
+    this.el.btnViewGuided.addEventListener('click', () => this.setView('guided'));
+    this.el.btnViewLab.addEventListener('click', () => this.setView('lab'));
+    this.el.btnOpenLab.addEventListener('click', () => this.setView('lab'));
+
+    this.el.btnToggleLessons.addEventListener('click', () => {
+      this.lessonsVisible = !this.lessonsVisible;
+      this.el.lessonBody.hidden = !this.lessonsVisible;
+      this.el.btnToggleLessons.textContent = this.lessonsVisible
+        ? this.i18n.t('btnHideLessons')
+        : this.i18n.t('btnShowLessons');
+    });
+
+    document.querySelectorAll('.lesson-tab').forEach((tab) => {
+      tab.addEventListener('click', () => this._selectLesson(Number(tab.dataset.lesson)));
+    });
+    this.el.btnLessonTry.addEventListener('click', () => this._runLesson(this.activeLesson));
+    this.el.btnLessonNext.addEventListener('click', () => this._selectLesson((this.activeLesson + 1) % 4));
+
+    document.querySelectorAll('.btn-help[data-help]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = document.getElementById(btn.dataset.help);
+        if (!target) return;
+        const open = target.hidden;
+        target.hidden = !open;
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+    });
+
     this.el.repoForm.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const raw = this.el.repoInput.value.trim();
@@ -106,6 +207,7 @@ class RepoMetropolisApp {
 
     this.el.colorModeSelect.addEventListener('change', () => {
       this.viewport.setColorMode(this.el.colorModeSelect.value);
+      this._renderVisualLegend();
     });
     this.el.btnCamIso.addEventListener('click', () => this.viewport.setCameraPreset('iso'));
     this.el.btnCamTop.addEventListener('click', () => this.viewport.setCameraPreset('top'));
@@ -197,6 +299,7 @@ class RepoMetropolisApp {
 
     this._renderBreakdown();
     this._renderDistrictsList();
+    this._renderVisualLegend();
     this._renderInspector(null);
   }
 
@@ -337,6 +440,43 @@ class RepoMetropolisApp {
     });
   }
 
+  _renderVisualLegend() {
+    if (!this.el.cityLegend) return;
+    const en = this.i18n.lang === 'en';
+    const mode = this.el.colorModeSelect.value;
+
+    if (mode === 'churn') {
+      this.el.cityLegend.innerHTML = en
+        ? `<span class="leg-item"><span>Stable</span><i class="leg-grad grad-churn"></i><span>Heavy churn (active work)</span></span><span class="leg-meta">Height = lines of code · Arch = import</span>`
+        : `<span class="leg-item"><span>Estable</span><i class="leg-grad grad-churn"></i><span>Muy modificado (zona en obra)</span></span><span class="leg-meta">Altura = líneas de código · Arco = import</span>`;
+      return;
+    }
+    if (mode === 'degree') {
+      this.el.cityLegend.innerHTML = en
+        ? `<span class="leg-item"><span>Isolated</span><i class="leg-grad grad-degree"></i><span>Highly connected (critical hub)</span></span><span class="leg-meta">Bridges = real code imports</span>`
+        : `<span class="leg-item"><span>Aislado</span><i class="leg-grad grad-degree"></i><span>Muy conectado (crítico)</span></span><span class="leg-meta">Puentes = imports reales</span>`;
+      return;
+    }
+    if (!this.plan) {
+      this.el.cityLegend.innerHTML = en
+        ? `<span class="leg-meta">Height = lines of code · Base = folder · Arch = import</span>`
+        : `<span class="leg-meta">Altura = líneas de código · Base = carpeta · Arco = import</span>`;
+      return;
+    }
+    const entries = Object.entries(this.plan.langTotals).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const chips = entries
+      .map(([langId]) => {
+        const lang = LANGUAGES[langId] || LANGUAGES.other;
+        const c = this.theme === 'dark' ? lang.darkColor : lang.color;
+        return `<span class="leg-item"><i class="leg-sw" style="background:${c}"></i><span>${lang.label}</span></span>`;
+      })
+      .join('');
+    const meta = en
+      ? 'Height = lines of code · Arch = import'
+      : 'Altura = líneas de código · Arco = import';
+    this.el.cityLegend.innerHTML = `${chips}<span class="leg-meta">${meta}</span>`;
+  }
+
   setLanguage(lang) {
     this.i18n.setLang(lang);
     document.documentElement.lang = lang;
@@ -347,7 +487,12 @@ class RepoMetropolisApp {
       n.textContent = this.i18n.t(k);
     });
     this.el.btnTheme.textContent = this.theme === 'light' ? this.i18n.t('themeDark') : this.i18n.t('themeLight');
+    this.el.btnToggleLessons.textContent = this.lessonsVisible
+      ? this.i18n.t('btnHideLessons')
+      : this.i18n.t('btnShowLessons');
     this.el.searchInput.placeholder = this.i18n.t('searchPlaceholder');
+    this._selectLesson(this.activeLesson);
+    this._renderVisualLegend();
     if (this.plan) {
       const sel = this.viewport.selectedPath ? this.plan.buildingByPath.get(this.viewport.selectedPath) : null;
       this._renderInspector(sel);
@@ -359,6 +504,7 @@ class RepoMetropolisApp {
     document.documentElement.setAttribute('data-theme', this.theme);
     this.el.btnTheme.textContent = this.theme === 'light' ? this.i18n.t('themeDark') : this.i18n.t('themeLight');
     this.viewport.applyTheme(this.theme === 'dark');
+    this._renderVisualLegend();
     if (this.plan) this._renderBreakdown();
   }
 }

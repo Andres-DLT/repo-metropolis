@@ -11,7 +11,7 @@
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css">
 </head>
-<body>
+<body data-view="guided">
   <div class="app-shell">
     <header class="masthead">
       <div class="masthead-brand">
@@ -19,12 +19,16 @@
         <div>
           <h1 data-i18n="appTitle">Repo Metropolis</h1>
           <p class="masthead-subtitle" data-i18n="appSubtitle">
-            Convierte cualquier repositorio público de GitHub en una ciudad 3D explorable: carpetas como distritos, archivos como rascacielos y commits en línea del tiempo.
+            Recorre cualquier proyecto de código como una maqueta urbana en 3D: carpetas como barrios, archivos como rascacielos y cambios en el tiempo.
           </p>
         </div>
       </div>
 
       <div class="masthead-controls">
+        <div class="view-toggle" role="group" aria-label="Nivel de interfaz">
+          <button type="button" id="btn-view-guided" class="seg-btn is-active" data-view-target="guided" data-i18n="viewGuided">Guiado</button>
+          <button type="button" id="btn-view-lab" class="seg-btn" data-view-target="lab" data-i18n="viewLab">Laboratorio</button>
+        </div>
         <label class="field-compact">
           <span data-i18n="showcaseLabel">Ciudades listas</span>
           <select id="showcase-select" aria-label="Ciudades de ejemplo integradas"></select>
@@ -42,34 +46,59 @@
         <span class="field-caption" data-i18n="repoInputLabel">Repositorio público de GitHub (owner/repo o URL)</span>
         <input type="text" id="repo-input" class="mono" placeholder="p. ej. facebook/react o Andres-DLT/micro-gpt-cristal" required>
       </label>
-      <label class="field-token">
+      <label class="field-token lab-only">
         <span class="field-caption">Token GitHub (opcional, 5000 req/h)</span>
         <input type="password" id="token-input" class="mono" placeholder="ghp_… (solo en memoria local)">
       </label>
       <button type="submit" id="btn-load-repo" class="btn btn-accent" data-i18n="btnLoadRepo">Construir ciudad</button>
+      <button type="button" id="btn-open-lab" class="btn btn-ghost btn-xs guided-only" data-i18n="btnOpenLab">Abrir Laboratorio completo →</button>
     </form>
 
     <!-- Telemetría urbana -->
     <section class="telemetry-strip" aria-label="Métricas de la ciudad">
       <div class="metric">
-        <span class="metric-label" data-i18n="mDistricts">Distritos</span>
+        <span class="metric-label" data-i18n="mDistricts">Barrios (Carpetas)</span>
         <strong id="metric-districts" class="metric-value mono">—</strong>
       </div>
       <div class="metric">
-        <span class="metric-label" data-i18n="mBuildings">Edificios</span>
+        <span class="metric-label" data-i18n="mBuildings">Edificios (Archivos)</span>
         <strong id="metric-buildings" class="metric-value mono">—</strong>
       </div>
       <div class="metric">
-        <span class="metric-label" data-i18n="mLoc">Líneas (est.)</span>
+        <span class="metric-label" data-i18n="mLoc">Líneas de código</span>
         <strong id="metric-loc" class="metric-value mono">—</strong>
       </div>
       <div class="metric">
-        <span class="metric-label" data-i18n="mBridges">Puentes import</span>
+        <span class="metric-label" data-i18n="mBridges">Conexiones</span>
         <strong id="metric-bridges" class="metric-value mono">—</strong>
       </div>
       <div class="metric metric-status">
-        <span class="metric-label" data-i18n="mStatus">Estado</span>
+        <span class="metric-label" data-i18n="mStatus">Proyecto</span>
         <strong id="metric-status" class="metric-value">Cargando…</strong>
+      </div>
+    </section>
+
+    <!-- RECORRIDO EDUCATIVO VISUAL (4 TOURS GUIADOS EN 1 CLIC) -->
+    <section id="lesson-strip" class="lesson-card" aria-label="Recorrido guiado por la ciudad">
+      <div class="lesson-top">
+        <span class="lesson-kicker" data-i18n="lessonsHeader">Aprende viendo y tocando (4 recorridos guiados)</span>
+        <div class="lesson-tabs" role="tablist">
+          <button type="button" class="lesson-tab is-active" data-lesson="0" data-i18n="l1Tab">1. Lee la ciudad</button>
+          <button type="button" class="lesson-tab" data-lesson="1" data-i18n="l2Tab">2. Zonas en obra</button>
+          <button type="button" class="lesson-tab" data-lesson="2" data-i18n="l3Tab">3. Archivos críticos</button>
+          <button type="button" class="lesson-tab" data-lesson="3" data-i18n="l4Tab">4. Viaje en el tiempo</button>
+          <button type="button" id="btn-toggle-lessons" class="btn btn-ghost btn-xs" data-i18n="btnHideLessons">Ocultar guía</button>
+        </div>
+      </div>
+      <div class="lesson-body" id="lesson-body">
+        <div class="lesson-copy">
+          <strong id="lesson-title" data-i18n="l1Title">Cada carpeta es un barrio y cada archivo un edificio</strong>
+          <p id="lesson-desc" data-i18n="l1Body">La altura del rascacielos muestra cuánto código contiene ese archivo. En un segundo detectas qué piezas concentran la mayor parte de la lógica.</p>
+        </div>
+        <div class="lesson-actions">
+          <button type="button" id="btn-lesson-try" class="btn btn-accent" data-i18n="l1Action">Volar al rascacielos más alto</button>
+          <button type="button" id="btn-lesson-next" class="btn btn-secondary" data-i18n="btnLessonNext">Siguiente →</button>
+        </div>
       </div>
     </section>
 
@@ -88,30 +117,39 @@
 
           <div class="btn-group">
             <button type="button" id="btn-cam-iso" class="btn btn-secondary" data-i18n="camIso">Isométrica</button>
-            <button type="button" id="btn-cam-top" class="btn btn-secondary" data-i18n="camTop">Cenital</button>
+            <button type="button" id="btn-cam-top" class="btn btn-secondary lab-only" data-i18n="camTop">Cenital</button>
             <button type="button" id="btn-cam-street" class="btn btn-secondary" data-i18n="camStreet">A ras de calle</button>
-            <button type="button" id="btn-cam-orbit" class="btn btn-ghost" data-i18n="camOrbit">Auto-órbita</button>
+            <button type="button" id="btn-cam-orbit" class="btn btn-ghost lab-only" data-i18n="camOrbit">Auto-órbita</button>
           </div>
 
           <div class="toggle-group">
             <label class="chk-pill"><input type="checkbox" id="chk-bridges" checked> <span data-i18n="toggleBridges">Puentes</span></label>
-            <label class="chk-pill"><input type="checkbox" id="chk-labels" checked> <span data-i18n="toggleLabels">Distritos</span></label>
+            <label class="chk-pill lab-only"><input type="checkbox" id="chk-labels" checked> <span data-i18n="toggleLabels">Distritos</span></label>
           </div>
 
-          <input type="search" id="search-input" class="search-box mono" placeholder="Filtrar edificio por ruta…">
+          <input type="search" id="search-input" class="search-box mono lab-only" placeholder="Filtrar edificio por ruta…">
+          <button type="button" class="btn-help" data-help="help-city" aria-expanded="false" data-i18n="btnExplain">?</button>
         </div>
+        <div id="help-city" class="edu-drawer" hidden data-i18n="helpCity"></div>
 
-        <div class="viewport-wrap">
-          <div id="city-viewport" class="city-viewport" aria-label="Escena 3D de la ciudad del repositorio"></div>
-          <div id="city-tooltip" class="city-tooltip hidden"></div>
+        <div class="canvas-card">
+          <div class="viewport-wrap">
+            <div id="city-viewport" class="city-viewport" aria-label="Escena 3D de la ciudad del repositorio"></div>
+            <div id="city-tooltip" class="city-tooltip hidden"></div>
+          </div>
+          <div id="city-visual-legend" class="visual-legend" aria-label="Leyenda urbanística"></div>
         </div>
 
         <!-- Línea del tiempo de commits -->
         <section class="timeline-card" aria-label="Línea del tiempo de commits">
           <div class="timeline-head">
             <span class="field-caption" data-i18n="timelineTitle">Línea del tiempo de commits</span>
-            <span id="commit-sha" class="mono readout-tag">—</span>
+            <div class="btn-group">
+              <span id="commit-sha" class="mono readout-tag">—</span>
+              <button type="button" class="btn-help" data-help="help-timeline" aria-expanded="false" data-i18n="btnExplain">?</button>
+            </div>
           </div>
+          <div id="help-timeline" class="edu-drawer" hidden data-i18n="helpTimeline"></div>
           <div class="timeline-controls">
             <div class="btn-group">
               <button type="button" id="btn-time-prev" class="btn btn-secondary" aria-label="Commit anterior">◀</button>
@@ -129,17 +167,21 @@
 
       <aside class="sidebar-column">
         <article class="panel-card">
-          <h2 data-i18n="inspectorTitle">Inspector urbano</h2>
+          <div class="card-head compact">
+            <h2 data-i18n="inspectorTitle">Inspector urbano</h2>
+            <button type="button" class="btn-help" data-help="help-inspector" aria-expanded="false" data-i18n="btnExplain">?</button>
+          </div>
+          <div id="help-inspector" class="edu-drawer" hidden data-i18n="helpInspector"></div>
           <div id="inspector-body" class="inspector-body"></div>
         </article>
 
-        <article class="panel-card">
+        <article class="panel-card lab-only">
           <h2 data-i18n="langBreakdown">Composición por lenguaje</h2>
           <div id="lang-breakdown-bar" class="lang-bar"></div>
           <div id="lang-breakdown-legend" class="lang-legend"></div>
         </article>
 
-        <article class="panel-card">
+        <article class="panel-card lab-only">
           <h2 data-i18n="districtsList">Distritos principales</h2>
           <div id="districts-list" class="districts-list"></div>
         </article>
@@ -147,8 +189,19 @@
     </main>
 
     <footer class="site-footer">
-      <span data-i18n="footerNote">Repo Metropolis — Three.js + Squarified Treemap + GitHub REST API</span>
-      <a href="https://github.com/Andres-DLT/repo-metropolis" target="_blank" rel="noopener noreferrer" data-i18n="footerRepo">Código fuente en GitHub</a>
+      <div class="footer-top">
+        <span data-i18n="footerNote">Repo Metropolis — Three.js + Squarified Treemap + GitHub REST API</span>
+        <a href="https://github.com/Andres-DLT/repo-metropolis" target="_blank" rel="noopener noreferrer" data-i18n="footerRepo">Código fuente en GitHub</a>
+      </div>
+      <nav class="portfolio-strip" aria-label="Portfolio demos">
+        <span class="pf-label" data-i18n="pfSeries">Explora la serie:</span>
+        <a href="https://andres-dlt.github.io/micro-gpt-cristal/">Micro-GPT</a>
+        <a href="https://andres-dlt.github.io/repo-metropolis/" class="is-current" aria-current="page">Repo Metropolis</a>
+        <a href="https://andres-dlt.github.io/radiance-sand/">Radiance Sand</a>
+        <a href="https://andres-dlt.github.io/vector-atlas-3d/">Vector Atlas</a>
+        <a href="https://andres-dlt.github.io/raft-chaos-lab/">Raft</a>
+        <a href="https://andres-dlt.github.io/criaturas-evolutivas/">Criaturas</a>
+      </nav>
     </footer>
   </div>
 

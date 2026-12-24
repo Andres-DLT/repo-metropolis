@@ -104,6 +104,7 @@ export class City3DViewport {
     this.showBridges = true;
     this.showLabels = true;
     this.autoOrbit = false;
+    this.cameraPreset = 'iso';
     this.dark = false;
     this.selectedPath = null;
     this.hoveredPath = null;
@@ -128,6 +129,10 @@ export class City3DViewport {
     this._startLoop();
   }
 
+  _prefersReducedMotion() {
+    return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+  }
+
   _initRenderer() {
     const THREE = window.THREE;
     try {
@@ -137,6 +142,9 @@ export class City3DViewport {
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.canvas = this.renderer.domElement;
+      this.canvas.style.width = '100%';
+      this.canvas.style.height = '100%';
+      this.canvas.style.display = 'block';
       this.container.innerHTML = '';
       this.container.appendChild(this.canvas);
 
@@ -178,6 +186,7 @@ export class City3DViewport {
       this.canvas = document.createElement('canvas');
       this.canvas.style.width = '100%';
       this.canvas.style.height = '100%';
+      this.canvas.style.display = 'block';
       this.container.innerHTML = '';
       this.container.appendChild(this.canvas);
     }
@@ -187,8 +196,8 @@ export class City3DViewport {
   }
 
   resize() {
-    const w = Math.max(320, this.container.clientWidth || 860);
-    const h = Math.max(360, this.container.clientHeight || 560);
+    const w = Math.max(240, this.container.clientWidth || 320);
+    const h = Math.max(240, this.container.clientHeight || 360);
     if (this.isWebGL) {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
@@ -317,6 +326,7 @@ export class City3DViewport {
   }
 
   setCameraPreset(mode) {
+    this.cameraPreset = mode;
     this.autoOrbit = mode === 'orbit';
     this.callbacks.onAutoOrbitChange?.(this.autoOrbit);
     if (mode === 'iso' || mode === 'orbit') {
@@ -328,6 +338,20 @@ export class City3DViewport {
     } else if (mode === 'street') {
       this.desiredTarget = { x: 0, y: 4.5, z: 0 };
       this.desiredSpherical = { radius: 34, theta: Math.PI * 0.18, phi: 1.32 };
+    }
+  }
+
+  refreshDistrictLabels() {
+    if (!this.isWebGL || !this._labelSprites.length) return;
+    const fmt = this.callbacks.formatDistrictName || ((n) => n);
+    for (const sprite of this._labelSprites) {
+      const raw = sprite.userData?.rawName;
+      if (!raw) continue;
+      const next = createLabelSprite(fmt(raw), this.dark);
+      if (sprite.material.map) sprite.material.map.dispose();
+      sprite.material.map = next.material.map;
+      sprite.material.needsUpdate = true;
+      next.material.dispose();
     }
   }
 
@@ -382,6 +406,7 @@ export class City3DViewport {
     this.cityGroup.add(baseMesh);
 
     // Distritos (pedestales elevados + etiquetas)
+    const fmtDistrict = this.callbacks.formatDistrictName || ((n) => n);
     for (const dist of plan.districts) {
       const plinthGeo = new THREE.BoxGeometry(dist.w, 0.42, dist.d);
       const plinthMat = new THREE.MeshStandardMaterial({
@@ -404,7 +429,8 @@ export class City3DViewport {
       this.cityGroup.add(outline);
 
       if (dist.w > 4.5 && dist.d > 4.5) {
-        const sprite = createLabelSprite(dist.name, this.dark);
+        const sprite = createLabelSprite(fmtDistrict(dist.name), this.dark);
+        sprite.userData = { rawName: dist.name };
         sprite.position.set(dist.cx, 0.85, dist.z + 1.0);
         sprite.visible = this.showLabels;
         this.cityGroup.add(sprite);
@@ -629,11 +655,12 @@ export class City3DViewport {
 
   _startLoop() {
     const tick = (t) => {
-      if (this.autoOrbit) {
+      const reduced = this._prefersReducedMotion();
+      if (this.autoOrbit && !reduced) {
         this.desiredSpherical.theta += 0.0028;
       }
-      // Amortiguación suave de cámara
-      const lerp = 0.1;
+      // Amortiguación suave de cámara (instantánea si prefers-reduced-motion)
+      const lerp = reduced ? 1 : 0.1;
       this.target.x += (this.desiredTarget.x - this.target.x) * lerp;
       this.target.y += (this.desiredTarget.y - this.target.y) * lerp;
       this.target.z += (this.desiredTarget.z - this.target.z) * lerp;
@@ -651,7 +678,7 @@ export class City3DViewport {
         );
         this.camera.lookAt(this.target.x, this.target.y, this.target.z);
 
-        const pulse = 1 + 0.14 * Math.sin(t * 0.006);
+        const pulse = reduced ? 1 : 1 + 0.14 * Math.sin(t * 0.006);
         for (const ring of this._pulseRings) {
           if (ring.visible) ring.scale.set(pulse, pulse, 1);
         }

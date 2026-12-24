@@ -7,12 +7,12 @@ export const LANGUAGES = {
   js: { id: 'js', label: 'JavaScript', color: '#D49A2A', darkColor: '#E5B24C', roof: 'stepped' },
   ts: { id: 'ts', label: 'TypeScript', color: '#2B6CB0', darkColor: '#5C98DC', roof: 'spire' },
   py: { id: 'py', label: 'Python', color: '#1B7A6E', darkColor: '#49B3A9', roof: 'pavilion' },
-  css: { id: 'css', label: 'CSS / Estilo', color: '#C2451F', darkColor: '#E06D49', roof: 'flat' },
+  css: { id: 'css', label: 'CSS / Style', color: '#C2451F', darkColor: '#E06D49', roof: 'flat' },
   html: { id: 'html', label: 'HTML / UI', color: '#B85C38', darkColor: '#DC7F59', roof: 'skylight' },
   sys: { id: 'sys', label: 'Rust / Go / C', color: '#5A4A42', darkColor: '#9C8A7E', roof: 'spire' },
   data: { id: 'data', label: 'JSON / Config', color: '#6E685C', darkColor: '#9E9689', roof: 'flat' },
   docs: { id: 'docs', label: 'Markdown / Docs', color: '#4B6584', darkColor: '#7B98B8', roof: 'flat' },
-  other: { id: 'other', label: 'Otros', color: '#8C8477', darkColor: '#ABA395', roof: 'flat' },
+  other: { id: 'other', label: 'Other', color: '#8C8477', darkColor: '#ABA395', roof: 'flat' },
 };
 
 const IGNORED_PREFIXES = [
@@ -61,10 +61,10 @@ export function shouldIncludeFile(filePath, size = 0) {
  * Normaliza una entrada del usuario (`owner/repo` o URL de GitHub) a `{ owner, repo }`.
  */
 export function parseRepoInput(raw) {
-  const cleaned = String(raw || '').trim().replace(/\/+$/, '').replace(/\.git$/i, '');
-  const urlMatch = cleaned.match(/^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)/i);
-  if (urlMatch) return { owner: urlMatch[1], repo: urlMatch[2] };
-  const slugMatch = cleaned.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+  const cleaned = String(raw || '').trim().replace(/\/+$/, '');
+  const urlMatch = cleaned.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s]+)\/([^/\s?#]+)/i);
+  if (urlMatch) return { owner: urlMatch[1], repo: urlMatch[2].replace(/\.git$/i, '') };
+  const slugMatch = cleaned.replace(/\.git$/i, '').match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
   if (slugMatch) return { owner: slugMatch[1], repo: slugMatch[2] };
   return null;
 }
@@ -168,9 +168,17 @@ export function extractImports(filePath, content, knownPaths) {
 /**
  * Carga en vivo un repositorio público desde la API REST de GitHub.
  */
+export class RepoError extends Error {
+  constructor(code, vars = {}) {
+    super(code);
+    this.code = code;
+    this.vars = vars;
+  }
+}
+
 export async function fetchGitHubRepo(input, { token = '', onProgress = () => {} } = {}) {
   const parsed = parseRepoInput(input);
-  if (!parsed) throw new Error('Formato inválido. Usa "owner/repo" o una URL de GitHub.');
+  if (!parsed) throw new RepoError('errFormat');
   const { owner, repo } = parsed;
 
   const headers = { Accept: 'application/vnd.github+json' };
@@ -179,20 +187,25 @@ export async function fetchGitHubRepo(input, { token = '', onProgress = () => {}
   const getJson = async (url) => {
     const res = await fetch(url, { headers });
     if (!res.ok) {
-      if (res.status === 403) {
-        throw new Error('Límite de la API de GitHub alcanzado (60 req/h sin token). Añade un token opcional o explora las ciudades integradas.');
+      if (res.status === 403 || res.status === 429) {
+        const reset = Number(res.headers.get('x-ratelimit-reset')) || 0;
+        const hasToken = Boolean(token && token.trim());
+        throw new RepoError(hasToken ? 'errRateToken' : 'errRate', {
+          reset: reset ? new Date(reset * 1000) : null,
+          hasToken,
+        });
       }
-      if (res.status === 404) throw new Error(`Repositorio ${owner}/${repo} no encontrado o privado.`);
-      throw new Error(`GitHub API HTTP ${res.status}`);
+      if (res.status === 404) throw new RepoError('errNotFound', { slug: `${owner}/${repo}` });
+      throw new RepoError('errHttp', { status: res.status });
     }
     return res.json();
   };
 
-  onProgress(`Consultando metadatos de ${owner}/${repo}…`);
+  onProgress('progMeta', { slug: `${owner}/${repo}` });
   const meta = await getJson(`https://api.github.com/repos/${owner}/${repo}`);
   const branch = meta.default_branch || 'main';
 
-  onProgress(`Leyendo árbol de archivos (${branch})…`);
+  onProgress('progTree', { branch });
   const treeResp = await getJson(
     `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`
   );
@@ -201,7 +214,7 @@ export async function fetchGitHubRepo(input, { token = '', onProgress = () => {}
     .filter((item) => item.type === 'blob' && shouldIncludeFile(item.path, item.size))
     .slice(0, 260);
 
-  if (!rawFiles.length) throw new Error('No se encontraron archivos fuente analizables en el árbol.');
+  if (!rawFiles.length) throw new RepoError('errEmpty');
 
   const files = rawFiles.map((f) => ({
     path: f.path,
@@ -215,7 +228,7 @@ export async function fetchGitHubRepo(input, { token = '', onProgress = () => {}
   const knownPaths = new Set(files.map((f) => f.path));
 
   // Commits recientes para línea del tiempo y churn
-  onProgress('Cargando línea del tiempo de commits…');
+  onProgress('progCommits');
   let commitsRaw = [];
   try {
     commitsRaw = await getJson(
@@ -225,9 +238,9 @@ export async function fetchGitHubRepo(input, { token = '', onProgress = () => {}
     commitsRaw = [];
   }
 
-  // Enriquecer hasta 10 commits con archivos tocados (respetando límite de API)
+  // Enriquecer hasta 6 commits sin token (o 18 con token) respetando cuota de API pública
   const chronological = [...commitsRaw].reverse();
-  const detailCount = Math.min(token ? 18 : 8, chronological.length);
+  const detailCount = Math.min(token && token.trim() ? 18 : 6, chronological.length);
   const step = Math.max(1, Math.floor(chronological.length / Math.max(1, detailCount)));
   const commits = [];
   const fileChurn = new Map();
@@ -260,11 +273,11 @@ export async function fetchGitHubRepo(input, { token = '', onProgress = () => {}
   }
 
   // Extraer puentes de dependencia reales en los archivos de código principales
-  onProgress('Analizando puentes de dependencias (imports)…');
+  onProgress('progImports');
   const codeFiles = files
     .filter((f) => ['js', 'ts', 'py', 'html'].includes(f.lang) && f.size < 120000)
     .sort((a, b) => b.size - a.size)
-    .slice(0, token ? 28 : 12);
+    .slice(0, token && token.trim() ? 28 : 14);
 
   const bridges = [];
   for (const cf of codeFiles) {
@@ -298,6 +311,6 @@ export async function fetchGitHubRepo(input, { token = '', onProgress = () => {}
     bridges,
     commits: commits.length
       ? commits
-      : [{ sha: 'HEAD', date: new Date().toISOString().slice(0, 10), author: owner, message: 'Estado actual', files: [] }],
+      : [{ sha: 'HEAD', date: new Date().toISOString().slice(0, 10), author: owner, message: '', messageKey: 'commitCurrentState', files: [] }],
   };
 }

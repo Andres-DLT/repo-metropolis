@@ -1,22 +1,46 @@
 /**
  * Orquestador principal de Repo Metropolis.
- * Conecta las instantáneas reales (`data/showcase.json`), la API REST de GitHub en vivo,
- * el planificador urbano Squarified Treemap, el visor 3D Three.js, la línea del tiempo
- * de commits y el inspector lateral de rascacielos y distritos.
+ * Conecta las instantáneas reales (`data/showcase.json`), la API REST pública de GitHub
+ * (sin token requerido), el planificador urbano Squarified Treemap, el visor 3D Three.js,
+ * la línea del tiempo de commits, el tour de bienvenida y el inspector lateral.
  */
 
-import { LANGUAGES, fetchGitHubRepo } from './github.js';
+import { LANGUAGES, parseRepoInput, fetchGitHubRepo, RepoError } from './github.js';
 import { buildCityPlan } from './layout.js';
 import { City3DViewport } from './city3d.js';
 import { createTranslator } from './i18n.js';
+
+const TOUR_STORAGE_KEY = 'repo_metropolis_tour_v1';
 
 function escapeHtml(s) {
   return String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
+function readUrlParams() {
+  const params = new URLSearchParams(location.search);
+  const hash = (location.hash || '').replace(/^#/, '');
+  if (hash.includes('=')) {
+    const hashParams = new URLSearchParams(hash);
+    for (const [k, v] of hashParams.entries()) {
+      if (!params.has(k)) params.set(k, v);
+    }
+  }
+  return params;
+}
+
 class RepoMetropolisApp {
   constructor() {
-    this.i18n = createTranslator('es');
+    this.params = readUrlParams();
+    this.i18n = createTranslator(this.params.get('lang') === 'en' ? 'en' : 'es');
+    this._bootReady = false;
+    this._status = { key: 'loading', vars: {} };
+    this._alertState = null;
+    this._shareTimer = null;
+    this._shareCopiedActive = false;
+    this._remoteCache = new Map();
+    this._lastHover = null;
+
+    this.tourStep = 0;
     this.theme = 'light';
     this.viewMode = 'guided';
     this.activeLesson = 0;
@@ -25,6 +49,8 @@ class RepoMetropolisApp {
     this.showcase = null;
     this.snapshot = null;
     this.plan = null;
+    this.currentSlug = '';
+    this.fallbackSlug = '';
     this.commitIdx = 0;
     this.isPlaying = false;
     this._playTimer = null;
@@ -35,13 +61,171 @@ class RepoMetropolisApp {
       onHoverMove: (x, y) => this._moveTooltip(x, y),
       onSelect: (building) => this._renderInspector(building),
       onAutoOrbitChange: (on) => this.el.btnCamOrbit.classList.toggle('is-active', on),
+      formatDistrictName: (name) => this._districtLabel(name),
     });
 
     this._bindEvents();
-    this.setLanguage('es');
-    this.setView('guided');
-    this._selectLesson(0);
+    this.setLanguage(this.i18n.lang);
+    this.setView(this.params.get('view') === 'lab' ? 'lab' : 'guided');
+
+    const initColor = this.params.get('color');
+    if (initColor && ['lang', 'churn', 'degree'].includes(initColor)) {
+      this.el.colorModeSelect.value = initColor;
+      this.viewport.setColorMode(initColor);
+    }
+
+    const tourN = Number(this.params.get('tour'));
+    this._selectLesson(tourN >= 1 && tourN <= 4 ? tourN - 1 : 0);
+
     this._bootstrap();
+    this._maybeStartTour();
+  }
+
+  _districtLabel(name) {
+    return name === 'raíz' ? this.i18n.t('rootDistrict') : name;
+  }
+
+  _langLabel(id) {
+    if (id === 'css') return this.i18n.t('langcss');
+    if (id === 'other') return this.i18n.t('langother');
+    return (LANGUAGES[id] || LANGUAGES.other).label;
+  }
+
+  _renderStatus() {
+    if (!this._status) return;
+    if (this._status.raw != null) {
+      this.el.mStatus.textContent = this._status.raw;
+    } else if (this._status.err) {
+      const msg = this._errText(this._status.err);
+      this.el.mStatus.textContent = this._status.withFallback
+        ? `${msg} ${this.i18n.t('fallbackNote')}`
+        : msg;
+    } else if (this._status.key) {
+      this.el.mStatus.textContent = this.i18n.t(this._status.key, this._status.vars);
+    }
+  }
+
+  _setStatus(key, vars, raw) {
+    this._status = raw != null ? { raw } : { key, vars };
+    this._renderStatus();
+  }
+
+  _setErrorStatus(err, withFallback = false) {
+    this._status = { err, withFallback };
+    this._renderStatus();
+  }
+
+  _errText(err) {
+    if (err instanceof RepoError) {
+      const v = { ...err.vars };
+      if (err.code === 'errRate' || err.code === 'errRateToken') {
+        const locale = this.i18n.lang === 'en' ? 'en-US' : 'es-ES';
+        v.when = v.reset
+          ? this.i18n.t('errRateWhen', {
+              time: v.reset.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
+            })
+          : '';
+      }
+      return this.i18n.t(err.code, v);
+    }
+    return this.i18n.t('errNetwork', { msg: err?.message || String(err) });
+  }
+
+  _showAlert(err) {
+    this._alertState = { err };
+    this._renderAlert();
+  }
+
+  _hideAlert() {
+    this._alertState = null;
+    this.el.repoAlert.hidden = true;
+  }
+
+  _renderAlert() {
+    if (!this._alertState) {
+      this.el.repoAlert.hidden = true;
+      return;
+    }
+    const { err } = this._alertState;
+    this.el.repoAlertMsg.textContent = this._errText(err);
+    const isRate = err instanceof RepoError && (err.code === 'errRate' || err.code === 'errRateToken');
+    this.el.btnAlertLab.hidden = !isRate || this.viewMode === 'lab';
+    this.el.repoAlert.hidden = false;
+  }
+
+  _syncUrl() {
+    if (!this._bootReady) return;
+    const q = new URLSearchParams();
+    if (this.viewMode === 'lab') q.set('view', 'lab');
+    if (this.i18n.lang === 'en') q.set('lang', 'en');
+    q.set('tour', String(this.activeLesson + 1));
+    if (this.viewport?.cameraPreset && this.viewport.cameraPreset !== 'iso') {
+      q.set('cam', this.viewport.cameraPreset);
+    }
+    if (this.el.colorModeSelect.value && this.el.colorModeSelect.value !== 'lang') {
+      q.set('color', this.el.colorModeSelect.value);
+    }
+    const slug = this.currentSlug || this.el.repoInput.value.trim();
+    if (slug) q.set('repo', slug);
+    const url = `${location.pathname}?${q.toString()}`;
+    try {
+      history.replaceState(null, '', url);
+    } catch (_) {
+      /* file:// o sandbox */
+    }
+  }
+
+  _showShareFeedback() {
+    this._shareCopiedActive = true;
+    this.el.btnShare.classList.add('is-copied');
+    this.el.btnShare.textContent = `✓ ${this.i18n.t('shareCopied')}`;
+    this.el.shareToast.textContent = this.i18n.t('shareToast');
+    this.el.shareToast.hidden = false;
+
+    if (this._shareTimer) clearTimeout(this._shareTimer);
+    this._shareTimer = setTimeout(() => {
+      this._shareCopiedActive = false;
+      this.el.btnShare.classList.remove('is-copied');
+      this.el.btnShare.textContent = this.i18n.t('btnShare');
+      this.el.shareToast.hidden = true;
+    }, 2200);
+  }
+
+  _maybeStartTour() {
+    let seen = false;
+    try {
+      seen = localStorage.getItem(TOUR_STORAGE_KEY) === '1';
+    } catch (_) {
+      /* ignore */
+    }
+    if (seen) return;
+    this.tourStep = 0;
+    this.el.tour.hidden = false;
+    this._renderTour();
+  }
+
+  _renderTour() {
+    const n = this.tourStep + 1;
+    this.el.tourStep.textContent = this.i18n.t('tourStep', { n, total: 3 });
+    this.el.tourKicker.textContent = this.i18n.t(`tour${n}Kicker`);
+    this.el.tourTitle.textContent = this.i18n.t(`tour${n}Title`);
+    this.el.tourBody.textContent = this.i18n.t(`tour${n}Body`);
+    this.el.tourBack.hidden = this.tourStep === 0;
+    this.el.tourNext.textContent = this.i18n.t(n === 3 ? 'tourDone' : 'tourNext');
+    document.querySelectorAll('[data-tour-dot]').forEach((dot) => {
+      dot.classList.toggle('is-active', Number(dot.dataset.tourDot) === this.tourStep);
+    });
+    this.el.tourNext.focus();
+  }
+
+  _closeTour() {
+    this.el.tour.hidden = true;
+    try {
+      localStorage.setItem(TOUR_STORAGE_KEY, '1');
+    } catch (_) {
+      /* ignore */
+    }
+    this.el.repoInput.focus();
   }
 
   _cacheDom() {
@@ -63,9 +247,27 @@ class RepoMetropolisApp {
       repoInput: id('repo-input'),
       tokenInput: id('token-input'),
       btnLoadRepo: id('btn-load-repo'),
+      repoAlert: id('repo-alert'),
+      repoAlertMsg: id('repo-alert-msg'),
+      btnFallbackExample: id('btn-fallback-example'),
+      btnAlertLab: id('btn-alert-lab'),
+      btnAlertClose: id('btn-alert-close'),
+
       showcaseSelect: id('showcase-select'),
       btnLang: id('btn-lang'),
       btnTheme: id('btn-theme'),
+      btnShare: id('btn-share'),
+      shareToast: id('share-toast'),
+
+      tour: id('tour'),
+      tourStep: id('tour-step'),
+      tourKicker: id('tour-kicker'),
+      tourTitle: id('tour-title'),
+      tourBody: id('tour-body'),
+      tourClose: id('tour-close'),
+      tourBack: id('tour-back'),
+      tourNext: id('tour-next'),
+      tourSkip: id('tour-skip'),
 
       mDistricts: id('metric-districts'),
       mBuildings: id('metric-buildings'),
@@ -101,12 +303,36 @@ class RepoMetropolisApp {
     };
   }
 
+  _findShowcaseSlug(raw) {
+    if (!this.showcase?.repos) return null;
+    if (this.showcase.repos[raw]) return raw;
+    const parsed = parseRepoInput(raw);
+    const target = parsed ? `${parsed.owner}/${parsed.repo}`.toLowerCase() : String(raw || '').trim().toLowerCase();
+    for (const slug of Object.keys(this.showcase.repos)) {
+      if (slug.toLowerCase() === target) return slug;
+    }
+    return null;
+  }
+
+  _updateActiveChip() {
+    const activeLower = (this.currentSlug || '').toLowerCase();
+    document.querySelectorAll('.repo-chip[data-repo]').forEach((chip) => {
+      const match = (chip.dataset.repo || '').toLowerCase() === activeLower;
+      chip.classList.toggle('is-active', match);
+      chip.setAttribute('aria-pressed', match ? 'true' : 'false');
+    });
+  }
+
   setView(mode) {
     this.viewMode = mode === 'lab' ? 'lab' : 'guided';
     document.body.setAttribute('data-view', this.viewMode);
     this.el.btnViewGuided.classList.toggle('is-active', this.viewMode === 'guided');
     this.el.btnViewLab.classList.toggle('is-active', this.viewMode === 'lab');
+    this.el.btnViewGuided.setAttribute('aria-pressed', this.viewMode === 'guided' ? 'true' : 'false');
+    this.el.btnViewLab.setAttribute('aria-pressed', this.viewMode === 'lab' ? 'true' : 'false');
+    if (this._alertState) this._renderAlert();
     this.viewport.resize();
+    this._syncUrl();
   }
 
   _selectLesson(idx) {
@@ -117,9 +343,12 @@ class RepoMetropolisApp {
     this.el.btnLessonTry.textContent = this.i18n.t(`l${n}Action`);
     document.querySelectorAll('.lesson-tab').forEach((tab) => {
       const ti = Number(tab.dataset.lesson);
-      tab.classList.toggle('is-active', ti === this.activeLesson);
+      const isAct = ti === this.activeLesson;
+      tab.classList.toggle('is-active', isAct);
+      tab.setAttribute('aria-selected', isAct ? 'true' : 'false');
       tab.classList.toggle('is-done', this.lessonsDone.has(ti));
     });
+    this._syncUrl();
   }
 
   _runLesson(idx) {
@@ -187,19 +416,116 @@ class RepoMetropolisApp {
       ev.preventDefault();
       const raw = this.el.repoInput.value.trim();
       if (!raw) return;
-      if (this.showcase?.repos?.[raw]) {
-        this.loadSnapshot(this.showcase.repos[raw]);
+      this._hideAlert();
+      const bundled = this._findShowcaseSlug(raw);
+      if (bundled) {
+        this._loadShowcase(bundled);
         return;
       }
       await this._loadRemote(raw);
     });
 
+    document.querySelectorAll('.repo-chip[data-repo]').forEach((chip) => {
+      chip.addEventListener('click', async () => {
+        const slug = chip.dataset.repo;
+        if (!slug) return;
+        this._hideAlert();
+        this.el.repoInput.value = slug;
+        const bundled = this._findShowcaseSlug(slug);
+        if (bundled) {
+          this._loadShowcase(bundled);
+        } else {
+          await this._loadRemote(slug);
+        }
+      });
+    });
+
+    this.el.btnFallbackExample.addEventListener('click', () => {
+      this._hideAlert();
+      if (this.fallbackSlug && this.showcase?.repos?.[this.fallbackSlug]) {
+        this._loadShowcase(this.fallbackSlug);
+      }
+    });
+
+    this.el.btnAlertLab.addEventListener('click', () => {
+      this.setView('lab');
+      this.el.tokenInput.focus();
+    });
+
+    this.el.btnAlertClose.addEventListener('click', () => this._hideAlert());
+
     this.el.showcaseSelect.addEventListener('change', () => {
       const slug = this.el.showcaseSelect.value;
       if (this.showcase?.repos?.[slug]) {
-        this.el.repoInput.value = slug;
-        this.loadSnapshot(this.showcase.repos[slug]);
+        this._hideAlert();
+        this._loadShowcase(slug);
       }
+    });
+
+    // Tour de bienvenida (3 pasos)
+    this.el.tourNext.addEventListener('click', () => {
+      if (this.tourStep >= 2) this._closeTour();
+      else {
+        this.tourStep += 1;
+        this._renderTour();
+      }
+    });
+    this.el.tourBack.addEventListener('click', () => {
+      if (this.tourStep > 0) {
+        this.tourStep -= 1;
+        this._renderTour();
+      }
+    });
+    this.el.tourSkip.addEventListener('click', () => this._closeTour());
+    this.el.tourClose.addEventListener('click', () => this._closeTour());
+    this.el.tour.addEventListener('click', (ev) => {
+      if (ev.target === this.el.tour) this._closeTour();
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (this.el.tour.hidden) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        this._closeTour();
+        return;
+      }
+      if (ev.key === 'Tab') {
+        const focusables = [this.el.tourClose, this.el.tourSkip, this.el.tourBack, this.el.tourNext].filter(
+          (el) => el && !el.hidden
+        );
+        const i = focusables.indexOf(document.activeElement);
+        ev.preventDefault();
+        focusables[(i + (ev.shiftKey ? -1 : 1) + focusables.length) % focusables.length].focus();
+      }
+    });
+
+    this.el.btnShare.addEventListener('click', async () => {
+      this._syncUrl();
+      const text = location.href;
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        }
+      } catch (_) {
+        copied = false;
+      }
+      if (!copied) {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        } catch (_) {
+          /* ignore */
+        }
+      }
+      this._showShareFeedback();
     });
 
     this.el.btnLang.addEventListener('click', () => this.setLanguage(this.i18n.lang === 'es' ? 'en' : 'es'));
@@ -208,12 +534,23 @@ class RepoMetropolisApp {
     this.el.colorModeSelect.addEventListener('change', () => {
       this.viewport.setColorMode(this.el.colorModeSelect.value);
       this._renderVisualLegend();
+      this._syncUrl();
     });
-    this.el.btnCamIso.addEventListener('click', () => this.viewport.setCameraPreset('iso'));
-    this.el.btnCamTop.addEventListener('click', () => this.viewport.setCameraPreset('top'));
-    this.el.btnCamStreet.addEventListener('click', () => this.viewport.setCameraPreset('street'));
+    this.el.btnCamIso.addEventListener('click', () => {
+      this.viewport.setCameraPreset('iso');
+      this._syncUrl();
+    });
+    this.el.btnCamTop.addEventListener('click', () => {
+      this.viewport.setCameraPreset('top');
+      this._syncUrl();
+    });
+    this.el.btnCamStreet.addEventListener('click', () => {
+      this.viewport.setCameraPreset('street');
+      this._syncUrl();
+    });
     this.el.btnCamOrbit.addEventListener('click', () => {
       this.viewport.setCameraPreset(this.viewport.autoOrbit ? 'iso' : 'orbit');
+      this._syncUrl();
     });
     this.el.chkBridges.addEventListener('change', () => this.viewport.setShowBridges(this.el.chkBridges.checked));
     this.el.chkLabels.addEventListener('change', () => this.viewport.setShowLabels(this.el.chkLabels.checked));
@@ -252,30 +589,74 @@ class RepoMetropolisApp {
         opt.textContent = slug;
         this.el.showcaseSelect.appendChild(opt);
       });
-      const first = this.showcase.repos['Andres-DLT/carreteras-neuronales']
+      this.fallbackSlug = this.showcase.repos['Andres-DLT/carreteras-neuronales']
         ? 'Andres-DLT/carreteras-neuronales'
         : slugs[0];
-      this.el.showcaseSelect.value = first;
-      this.el.repoInput.value = first;
-      this.loadSnapshot(this.showcase.repos[first]);
+
+      const wanted = (this.params.get('repo') || '').trim();
+      const matchedBundled = wanted ? this._findShowcaseSlug(wanted) : null;
+      this._bootReady = true;
+
+      if (wanted && !matchedBundled) {
+        this.el.repoInput.value = wanted;
+        await this._loadRemote(wanted);
+      } else {
+        this._loadShowcase(matchedBundled || this.fallbackSlug);
+      }
+
+      const initCam = this.params.get('cam');
+      if (initCam && ['iso', 'top', 'street', 'orbit'].includes(initCam)) {
+        this.viewport.setCameraPreset(initCam);
+        this._syncUrl();
+      }
     } catch (err) {
-      this.el.mStatus.textContent = `Error: ${err.message}`;
+      this._bootReady = true;
+      this._setStatus('errBoot', { msg: err.message });
     }
+  }
+
+  _loadShowcase(slug) {
+    this.el.showcaseSelect.value = slug;
+    this.el.repoInput.value = slug;
+    this.currentSlug = slug;
+    this._updateActiveChip();
+    this.loadSnapshot(this.showcase.repos[slug]);
   }
 
   async _loadRemote(raw) {
     this.stopTimeline();
+    const parsed = parseRepoInput(raw);
+    const cacheKey = parsed ? `${parsed.owner}/${parsed.repo}`.toLowerCase() : null;
+    if (cacheKey && this._remoteCache.has(cacheKey)) {
+      const cached = this._remoteCache.get(cacheKey);
+      this.currentSlug = cached.id;
+      this.el.repoInput.value = cached.id;
+      this._updateActiveChip();
+      this.loadSnapshot(cached);
+      return;
+    }
+
     this.el.btnLoadRepo.disabled = true;
     try {
       const snap = await fetchGitHubRepo(raw, {
         token: this.el.tokenInput.value,
-        onProgress: (msg) => {
-          this.el.mStatus.textContent = msg;
-        },
+        onProgress: (key, vars) => this._setStatus(key, vars),
       });
+      this._hideAlert();
+      const canonical = snap.owner && snap.repo ? `${snap.owner}/${snap.repo}` : raw;
+      this._remoteCache.set(canonical.toLowerCase(), snap);
+      this.currentSlug = canonical;
+      this.el.repoInput.value = canonical;
+      this._updateActiveChip();
       this.loadSnapshot(snap);
     } catch (err) {
-      this.el.mStatus.textContent = err.message;
+      this._showAlert(err);
+      if (!this.snapshot && this.showcase && this.fallbackSlug) {
+        this._loadShowcase(this.fallbackSlug);
+        this._setErrorStatus(err, true);
+      } else {
+        this._setErrorStatus(err, false);
+      }
     } finally {
       this.el.btnLoadRepo.disabled = false;
     }
@@ -293,14 +674,32 @@ class RepoMetropolisApp {
 
     this.el.mDistricts.textContent = String(this.plan.districts.length);
     this.el.mBuildings.textContent = String(this.plan.buildings.length);
-    this.el.mLoc.textContent = this.plan.totalLoc.toLocaleString('es-ES');
     this.el.mBridges.textContent = String(this.plan.bridges.length);
-    this.el.mStatus.textContent = `${snapshot.id} (${snapshot.branch})`;
+    this._renderMetrics();
+    this._setStatus(null, null, `${snapshot.id} (${snapshot.branch})`);
+    this._syncUrl();
 
     this._renderBreakdown();
     this._renderDistrictsList();
     this._renderVisualLegend();
     this._renderInspector(null);
+  }
+
+  _renderMetrics() {
+    if (this.plan) {
+      this.el.mLoc.textContent = this.plan.totalLoc.toLocaleString(
+        this.i18n.lang === 'en' ? 'en-US' : 'es-ES'
+      );
+    }
+  }
+
+  _renderCommit() {
+    const commits = this.snapshot?.commits || [];
+    const c = commits[this.commitIdx];
+    if (!c) return;
+    this.el.commitSha.textContent = `${this.commitIdx + 1}/${commits.length} · ${c.sha}`;
+    this.el.commitMeta.textContent = `${c.date} · ${c.author} · ${c.files?.length || 0} ${this.i18n.t('commitFiles')}`;
+    this.el.commitMsg.textContent = c.messageKey ? this.i18n.t(c.messageKey) : c.message;
   }
 
   setCommitIndex(idx) {
@@ -311,12 +710,7 @@ class RepoMetropolisApp {
     this.el.timelineSlider.value = String(clamped);
     this.viewport.applyCommitTimeline(clamped);
 
-    const c = commits[clamped];
-    if (c) {
-      this.el.commitSha.textContent = `${clamped + 1}/${commits.length} · ${c.sha}`;
-      this.el.commitMeta.textContent = `${c.date} · ${c.author} · ${c.files?.length || 0} archivos`;
-      this.el.commitMsg.textContent = c.message;
-    }
+    this._renderCommit();
   }
 
   playTimeline() {
@@ -345,17 +739,22 @@ class RepoMetropolisApp {
   }
 
   _showTooltip(building, x, y) {
+    this._lastHover = building ? { building, x, y } : null;
     if (!building) {
       this.el.tooltip.classList.add('hidden');
       return;
     }
-    const lang = LANGUAGES[building.lang] || LANGUAGES.other;
-    this.el.tooltip.innerHTML = `<strong>${escapeHtml(building.path)}</strong><br><span class="mono">${lang.label} · ~${building.loc} LOC · churn ${building.churn} · ${building.degree} puentes</span>`;
+    const t = (k) => this.i18n.t(k);
+    this.el.tooltip.innerHTML = `<strong>${escapeHtml(building.path)}</strong><br><span class="mono">${escapeHtml(this._langLabel(building.lang))} · ~${building.loc} ${t('tipLoc')} · ${t('tipChurn')} ${building.churn} · ${building.degree} ${t('tipBridges')}</span>`;
     this.el.tooltip.classList.remove('hidden');
     this._moveTooltip(x, y);
   }
 
   _moveTooltip(x, y) {
+    if (this._lastHover) {
+      this._lastHover.x = x;
+      this._lastHover.y = y;
+    }
     this.el.tooltip.style.left = `${Math.min(x + 14, (this.el.viewportHost.clientWidth || 700) - 240)}px`;
     this.el.tooltip.style.top = `${Math.max(10, y - 14)}px`;
   }
@@ -365,7 +764,7 @@ class RepoMetropolisApp {
       this.el.inspectorBody.innerHTML = `<p class="muted-note">${escapeHtml(this.i18n.t('inspectorEmpty'))}</p>`;
       return;
     }
-    const lang = LANGUAGES[building.lang] || LANGUAGES.other;
+    const t = (k) => this.i18n.t(k);
     const ghUrl = `${this.snapshot.url}/blob/${encodeURIComponent(this.snapshot.branch)}/${building.path}`;
 
     const mkLinks = (arr) =>
@@ -381,20 +780,20 @@ class RepoMetropolisApp {
     this.el.inspectorBody.innerHTML = `
       <div class="insp-title mono">${escapeHtml(building.path)}</div>
       <div class="insp-kv mono">
-        <div><span>Distrito</span><strong>${escapeHtml(building.district)}</strong></div>
-        <div><span>Lenguaje</span><strong>${escapeHtml(lang.label)}</strong></div>
-        <div><span>LOC (est.)</span><strong>${building.loc}</strong></div>
-        <div><span>Churn</span><strong>${building.churn} commits</strong></div>
+        <div><span>${escapeHtml(t('inspDistrict'))}</span><strong>${escapeHtml(this._districtLabel(building.district))}</strong></div>
+        <div><span>${escapeHtml(t('inspLang'))}</span><strong>${escapeHtml(this._langLabel(building.lang))}</strong></div>
+        <div><span>${escapeHtml(t('inspLoc'))}</span><strong>${building.loc}</strong></div>
+        <div><span>${escapeHtml(t('inspChurn'))}</span><strong>${building.churn} ${escapeHtml(t('inspCommits'))}</strong></div>
       </div>
       <div class="insp-section">
-        <span class="field-caption">Importa (${building.imports.length})</span>
+        <span class="field-caption">${escapeHtml(t('inspImports'))} (${building.imports.length})</span>
         <div class="dep-chips">${mkLinks(building.imports)}</div>
       </div>
       <div class="insp-section">
-        <span class="field-caption">Importado por (${building.dependents.length})</span>
+        <span class="field-caption">${escapeHtml(t('inspImportedBy'))} (${building.dependents.length})</span>
         <div class="dep-chips">${mkLinks(building.dependents)}</div>
       </div>
-      <a class="btn btn-secondary" href="${ghUrl}" target="_blank" rel="noopener noreferrer" style="margin-top:8px;">${escapeHtml(this.i18n.t('openOnGithub'))}</a>
+      <a class="btn btn-secondary insp-gh-btn" href="${ghUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(t('openOnGithub'))}</a>
     `;
 
     this.el.inspectorBody.querySelectorAll('[data-jump]').forEach((btn) => {
@@ -419,7 +818,7 @@ class RepoMetropolisApp {
 
       const li = document.createElement('span');
       li.className = 'lang-item mono';
-      li.innerHTML = `<i style="background:${this.theme === 'dark' ? lang.darkColor : lang.color}"></i>${lang.label} ${pct.toFixed(0)}%`;
+      li.innerHTML = `<i style="background:${this.theme === 'dark' ? lang.darkColor : lang.color}"></i>${escapeHtml(this._langLabel(langId))} ${pct.toFixed(0)}%`;
       this.el.langLegend.appendChild(li);
     });
   }
@@ -431,7 +830,7 @@ class RepoMetropolisApp {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'district-row mono';
-      btn.innerHTML = `<span>${escapeHtml(d.name)}</span><span>${d.fileCount} arch · ${d.totalLoc} LOC</span>`;
+      btn.innerHTML = `<span>${escapeHtml(this._districtLabel(d.name))}</span><span>${d.fileCount} ${escapeHtml(this.i18n.t('filesAbbr'))} · ${d.totalLoc} ${escapeHtml(this.i18n.t('tipLoc'))}</span>`;
       btn.addEventListener('click', () => {
         this.viewport.desiredTarget = { x: d.cx, y: 2.5, z: d.cz };
         this.viewport.desiredSpherical.radius = 38;
@@ -442,25 +841,20 @@ class RepoMetropolisApp {
 
   _renderVisualLegend() {
     if (!this.el.cityLegend) return;
-    const en = this.i18n.lang === 'en';
+    const t = (k) => this.i18n.t(k);
     const mode = this.el.colorModeSelect.value;
-
+    const grad = (cls, lo, hi, meta) =>
+      `<span class="leg-item"><span>${escapeHtml(t(lo))}</span><i class="leg-grad ${cls}"></i><span>${escapeHtml(t(hi))}</span></span><span class="leg-meta">${escapeHtml(t(meta))}</span>`;
     if (mode === 'churn') {
-      this.el.cityLegend.innerHTML = en
-        ? `<span class="leg-item"><span>Stable</span><i class="leg-grad grad-churn"></i><span>Heavy churn (active work)</span></span><span class="leg-meta">Height = lines of code · Arch = import</span>`
-        : `<span class="leg-item"><span>Estable</span><i class="leg-grad grad-churn"></i><span>Muy modificado (zona en obra)</span></span><span class="leg-meta">Altura = líneas de código · Arco = import</span>`;
+      this.el.cityLegend.innerHTML = grad('grad-churn', 'legStable', 'legHeavy', 'legHeightChurn');
       return;
     }
     if (mode === 'degree') {
-      this.el.cityLegend.innerHTML = en
-        ? `<span class="leg-item"><span>Isolated</span><i class="leg-grad grad-degree"></i><span>Highly connected (critical hub)</span></span><span class="leg-meta">Bridges = real code imports</span>`
-        : `<span class="leg-item"><span>Aislado</span><i class="leg-grad grad-degree"></i><span>Muy conectado (crítico)</span></span><span class="leg-meta">Puentes = imports reales</span>`;
+      this.el.cityLegend.innerHTML = grad('grad-degree', 'legIsolated', 'legConnected', 'legBridges');
       return;
     }
     if (!this.plan) {
-      this.el.cityLegend.innerHTML = en
-        ? `<span class="leg-meta">Height = lines of code · Base = folder · Arch = import</span>`
-        : `<span class="leg-meta">Altura = líneas de código · Base = carpeta · Arco = import</span>`;
+      this.el.cityLegend.innerHTML = `<span class="leg-meta">${escapeHtml(t('legBase'))}</span>`;
       return;
     }
     const entries = Object.entries(this.plan.langTotals).sort((a, b) => b[1] - a[1]).slice(0, 5);
@@ -468,35 +862,60 @@ class RepoMetropolisApp {
       .map(([langId]) => {
         const lang = LANGUAGES[langId] || LANGUAGES.other;
         const c = this.theme === 'dark' ? lang.darkColor : lang.color;
-        return `<span class="leg-item"><i class="leg-sw" style="background:${c}"></i><span>${lang.label}</span></span>`;
+        return `<span class="leg-item"><i class="leg-sw" style="background:${c}"></i><span>${escapeHtml(this._langLabel(langId))}</span></span>`;
       })
       .join('');
-    const meta = en
-      ? 'Height = lines of code · Arch = import'
-      : 'Altura = líneas de código · Arco = import';
-    this.el.cityLegend.innerHTML = `${chips}<span class="leg-meta">${meta}</span>`;
+    this.el.cityLegend.innerHTML = `${chips}<span class="leg-meta">${escapeHtml(t('legHeightChurn'))}</span>`;
   }
 
   setLanguage(lang) {
     this.i18n.setLang(lang);
     document.documentElement.lang = lang;
     this.el.btnLang.textContent = lang === 'es' ? 'ES / en' : 'es / EN';
+    document.title = this.i18n.t('docTitle');
+    document.querySelectorAll('[data-i18n-aria]').forEach((n) => {
+      n.setAttribute('aria-label', this.i18n.t(n.getAttribute('data-i18n-aria')));
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((n) => {
+      n.setAttribute('placeholder', this.i18n.t(n.getAttribute('data-i18n-placeholder')));
+    });
     document.querySelectorAll('[data-i18n]').forEach((n) => {
       const k = n.getAttribute('data-i18n');
-      if (k === 'themeDark' || k === 'themeLight') return;
+      if (k === 'themeDark' || k === 'themeLight' || k === 'loading') return;
       n.textContent = this.i18n.t(k);
     });
+
     this.el.btnTheme.textContent = this.theme === 'light' ? this.i18n.t('themeDark') : this.i18n.t('themeLight');
+    this.el.btnTimePlay.textContent = this.isPlaying ? this.i18n.t('btnPause') : this.i18n.t('btnPlay');
     this.el.btnToggleLessons.textContent = this.lessonsVisible
       ? this.i18n.t('btnHideLessons')
       : this.i18n.t('btnShowLessons');
-    this.el.searchInput.placeholder = this.i18n.t('searchPlaceholder');
+
+    if (this._shareCopiedActive) {
+      this.el.btnShare.textContent = `✓ ${this.i18n.t('shareCopied')}`;
+      this.el.shareToast.textContent = this.i18n.t('shareToast');
+    }
+
     this._selectLesson(this.activeLesson);
     this._renderVisualLegend();
+    this._renderStatus();
+    this._renderAlert();
+    this._renderMetrics();
+    this._renderCommit();
+    if (this._lastHover) {
+      this._showTooltip(this._lastHover.building, this._lastHover.x, this._lastHover.y);
+    }
+    if (!this.el.tour.hidden) this._renderTour();
     if (this.plan) {
+      this._renderBreakdown();
+      this._renderDistrictsList();
+      this.viewport.refreshDistrictLabels();
       const sel = this.viewport.selectedPath ? this.plan.buildingByPath.get(this.viewport.selectedPath) : null;
       this._renderInspector(sel);
+    } else {
+      this._renderInspector(null);
     }
+    this._syncUrl();
   }
 
   setTheme(theme) {

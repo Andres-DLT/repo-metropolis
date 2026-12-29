@@ -1,8 +1,14 @@
 # Repo Metropolis
 
+[Panel del portafolio](https://andres-dlt.github.io/?lang=es) · [Ver ficha de repo-metropolis](https://andres-dlt.github.io/?lang=es&q=repo-metropolis)
+
 [Explorar la ciudad en 3D](https://andres-dlt.github.io/repo-metropolis/) · [Datos de ejemplo](data/showcase.json) · [Pruebas](test/metropolis.test.mjs)
 
 **¿Por dónde empezar a leer un repositorio desconocido?** Repo Metropolis convierte la estructura de un proyecto de GitHub en una ciudad navegable. Ayuda a quienes se incorporan a un equipo o preparan una revisión de código a elegir qué archivo abrir primero, seguir sus dependencias y localizar cambios recientes.
+
+## Guía del código
+
+La lectura del repositorio pasa por [`src/github.js`](src/github.js), la distribución de edificios por [`src/layout.js`](src/layout.js) y el dibujo por [`src/city3d.js`](src/city3d.js). Si falta un archivo en la ciudad, comprueba primero si llegó en los datos.
 
 ## Del punto de entrada al buscador de documentos
 

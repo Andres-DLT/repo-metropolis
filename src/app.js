@@ -345,7 +345,7 @@ class RepoMetropolisApp {
       const ti = Number(tab.dataset.lesson);
       const isAct = ti === this.activeLesson;
       tab.classList.toggle('is-active', isAct);
-      tab.setAttribute('aria-selected', isAct ? 'true' : 'false');
+      tab.setAttribute('aria-pressed', isAct ? 'true' : 'false');
       tab.classList.toggle('is-done', this.lessonsDone.has(ti));
     });
     this._syncUrl();

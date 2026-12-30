@@ -51,7 +51,7 @@
         </label>
         <div class="btn-group">
           <button type="button" id="btn-share" class="btn btn-ghost" data-i18n="btnShare">Copiar enlace</button>
-          <button type="button" id="btn-lang" class="btn btn-ghost mono" data-i18n-aria="langToggleAria" aria-label="Cambiar idioma a inglés">ES / en</button>
+          <button type="button" id="btn-lang" class="btn btn-ghost mono" data-i18n-aria="langToggleAria" aria-label="ES / en · Cambiar idioma a inglés">ES / en</button>
           <button type="button" id="btn-theme" class="btn btn-ghost" data-i18n="themeDark">Noche</button>
         </div>
       </div>
@@ -136,11 +136,11 @@
     <section id="lesson-strip" class="lesson-card" data-i18n-aria="lessonsAria" aria-label="Recorrido guiado por la ciudad">
       <div class="lesson-top">
         <span class="lesson-kicker" data-i18n="lessonsHeader">Aprende viendo y tocando (4 recorridos guiados)</span>
-        <div class="lesson-tabs" role="tablist">
-          <button type="button" class="lesson-tab is-active" role="tab" aria-selected="true" data-lesson="0" data-i18n="l1Tab">1. Lee la ciudad</button>
-          <button type="button" class="lesson-tab" role="tab" aria-selected="false" data-lesson="1" data-i18n="l2Tab">2. Zonas en obra</button>
-          <button type="button" class="lesson-tab" role="tab" aria-selected="false" data-lesson="2" data-i18n="l3Tab">3. Archivos críticos</button>
-          <button type="button" class="lesson-tab" role="tab" aria-selected="false" data-lesson="3" data-i18n="l4Tab">4. Viaje en el tiempo</button>
+        <div class="lesson-tabs" role="group">
+          <button type="button" class="lesson-tab is-active" aria-pressed="true" data-lesson="0" data-i18n="l1Tab">1. Lee la ciudad</button>
+          <button type="button" class="lesson-tab" aria-pressed="false" data-lesson="1" data-i18n="l2Tab">2. Zonas en obra</button>
+          <button type="button" class="lesson-tab" aria-pressed="false" data-lesson="2" data-i18n="l3Tab">3. Archivos críticos</button>
+          <button type="button" class="lesson-tab" aria-pressed="false" data-lesson="3" data-i18n="l4Tab">4. Viaje en el tiempo</button>
           <button type="button" id="btn-toggle-lessons" class="btn btn-ghost btn-xs" data-i18n="btnHideLessons">Ocultar guía</button>
         </div>
       </div>

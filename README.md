@@ -1,6 +1,6 @@
 # Repo Metropolis
 
-**[Recorrer la ciudad de ejemplo](https://andres-dlt.github.io/repo-metropolis/)** · [Ficha en el portafolio](https://andres-dlt.github.io/?lang=es&q=repo-metropolis)
+**[Recorrer la ciudad de ejemplo](https://andres-dlt.github.io/repo-metropolis/)** · [Ficha en el portafolio](https://andres-dlt.github.io/?lang=es&q=repo-metropolis) · [English guide](README.en.md)
 
 Sigue un puente entre edificios y abre los archivos correspondientes. Los edificios representan archivos y los puentes muestran dependencias. El mapa permite localizar un grupo de módulos relacionados antes de decidir en qué orden leerlos.
 

@@ -2,6 +2,8 @@
 
 [Panel del portafolio](https://andres-dlt.github.io/?lang=es) · [Ver ficha de repo-metropolis](https://andres-dlt.github.io/?lang=es&q=repo-metropolis)
 
+[Código](#guía-del-código) · [Inicio local](#ejecutar-y-validar) · [Cómo leer el mapa](#cómo-leer-el-mapa) · [Arquitectura en el navegador](#arquitectura-en-el-navegador)
+
 [Explorar la ciudad en 3D](https://andres-dlt.github.io/repo-metropolis/) · [Datos de ejemplo](data/showcase.json) · [Pruebas](test/metropolis.test.mjs)
 
 **¿Por dónde empezar a leer un repositorio desconocido?** Repo Metropolis convierte la estructura de un proyecto de GitHub en una ciudad navegable. Ayuda a quienes se incorporan a un equipo o preparan una revisión de código a elegir qué archivo abrir primero, seguir sus dependencias y localizar cambios recientes.
@@ -9,6 +11,10 @@
 ## Guía del código
 
 La lectura del repositorio pasa por [`src/github.js`](src/github.js), la distribución de edificios por [`src/layout.js`](src/layout.js) y el dibujo por [`src/city3d.js`](src/city3d.js). Si falta un archivo en la ciudad, comprueba primero si llegó en los datos.
+
+### Comprobación práctica
+
+Si una consulta a GitHub falla, abre primero el ejemplo incluido. Si la ciudad de ejemplo funciona, revisa la visibilidad del repositorio y el límite de solicitudes de GitHub. Si ambas vistas fallan, comprueba la disponibilidad de gráficos 3D en el navegador.
 
 ## Del punto de entrada al buscador de documentos
 
